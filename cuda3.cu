@@ -65,7 +65,7 @@ __global__ void assignClusters(
 __global__ void accumulateClusters(
     const float* points,
     const int* labels,
-    float* sums,
+    double* sums,
     int* counts,
     int N
 ) {
@@ -80,7 +80,7 @@ __global__ void accumulateClusters(
     for (int d = 0; d < D; d++) {
         atomicAdd(
             &sums[cluster * D + d],
-            points[d * N + i]
+            static_cast<double>(points[d * N + i])
         );
     }
 }
@@ -88,7 +88,7 @@ __global__ void accumulateClusters(
 // LLM-generated: compute new centroid averages
 __global__ void updateCentroids(
     float* centroids,
-    const float* sums,
+    const double* sums,
     const int* counts
 ) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -112,18 +112,21 @@ void runCUDA3(
 ) {
     float *d_points = nullptr;
     float *d_centroids = nullptr;
-    float *d_sums = nullptr;
+    double *d_sums = nullptr;
     int *d_labels = nullptr;
     int *d_counts = nullptr;
 
+    
     size_t pointBytes = size_t(N) * D * sizeof(float);
     size_t centerBytes = size_t(K) * D * sizeof(float);
+    size_t sumBytes = size_t(K) * D * sizeof(double);
     size_t labelBytes = size_t(N) * sizeof(int);
     size_t countBytes = size_t(K) * sizeof(int);
 
+
     CUDA_CHECK(cudaMalloc(&d_points, pointBytes));
     CUDA_CHECK(cudaMalloc(&d_centroids, centerBytes));
-    CUDA_CHECK(cudaMalloc(&d_sums, centerBytes));
+    CUDA_CHECK(cudaMalloc(&d_sums, sumBytes));
     CUDA_CHECK(cudaMalloc(&d_labels, labelBytes));
     CUDA_CHECK(cudaMalloc(&d_counts, countBytes));
 
@@ -142,7 +145,7 @@ void runCUDA3(
 
     for (int iteration = 0; iteration < ITERATIONS; iteration++) {
 
-        CUDA_CHECK(cudaMemset(d_sums, 0, centerBytes));
+        CUDA_CHECK(cudaMemset(d_sums, 0, sumBytes));
         CUDA_CHECK(cudaMemset(d_counts, 0, countBytes));
 
         assignClusters<<<pointBlocks, THREADS>>>(
@@ -182,6 +185,7 @@ void runCUDA3(
     CUDA_CHECK(cudaFree(d_counts));
 }
 
+
 // LLM-generated: single-threaded reference for Pass 1
 void runSerial(
     const std::vector<float>& points,
@@ -190,7 +194,7 @@ void runSerial(
     int N
 ) {
     for (int iteration = 0; iteration < ITERATIONS; iteration++) {
-        std::vector<float> sums(K * D, 0.0f);
+        std::vector<double> sums(K * D, 0.0f);
         std::vector<int> counts(K, 0);
 
         for (int i = 0; i < N; i++) {
@@ -276,6 +280,35 @@ int main(int argc, char** argv) {
     runSerial(points, cpuCenters, cpuLabels, N);
     runCUDA3(points, gpuCenters, gpuLabels, N);
 
+
+if (N == 100000) {
+    int point = 63906;
+    int clusters[] = {11, 57};
+
+    std::cout << std::scientific;
+    std::cout.precision(12);
+
+    for (int k : clusters) {
+        double cpuDist = 0.0;
+        double gpuDist = 0.0;
+
+        for (int d = 0; d < D; d++) {
+            double value = points[d * N + point];
+
+            double cpuDiff = value - cpuCenters[k * D + d];
+            double gpuDiff = value - gpuCenters[k * D + d];
+
+            cpuDist += cpuDiff * cpuDiff;
+            gpuDist += gpuDiff * gpuDiff;
+        }
+
+        std::cout << "Cluster " << k << '\n';
+        std::cout << "  CPU distance: " << cpuDist << '\n';
+        std::cout << "  GPU distance: " << gpuDist << '\n';
+    }
+}
+
+
     int labelMismatches = 0;
     int centroidMismatches = 0;
     float maxAbsError = 0.0f;
@@ -285,6 +318,15 @@ int main(int argc, char** argv) {
             labelMismatches++;
         }
     }
+
+    for (int i = 0; i < N; i++) {
+    if (cpuLabels[i] != gpuLabels[i]) {
+        std::cout << "First differing point: " << i << '\n';
+        std::cout << "CPU cluster: " << cpuLabels[i] << '\n';
+        std::cout << "GPU cluster: " << gpuLabels[i] << '\n';
+        break;
+    }
+}
 
     for (int i = 0; i < K * D; i++) {
         float a = cpuCenters[i];
