@@ -1,0 +1,10 @@
+$ ./cuda1_timed 100000 256
+CUDA Version 1 — global-memory baseline
+N=100000, D=64, K=64, iterations=10, threads/block=256
+Label mismatches: 0
+Centroid mismatches: 0
+Max centroid absolute error: 0
+GPU T_transfer: 4.540756 ms
+GPU T_kernel: 17.366016 ms
+GPU T_total: 21.906772 ms
+PASS

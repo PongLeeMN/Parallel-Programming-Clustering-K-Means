@@ -1,0 +1,8 @@
+========= COMPUTE-SANITIZER
+CUDA Version 1 — global-memory baseline
+N=4096, D=64, K=64, iterations=10, threads/block=256
+Label mismatches: 0
+Centroid mismatches: 0
+Max centroid absolute error: 0
+PASS
+========= ERROR SUMMARY: 0 errors
