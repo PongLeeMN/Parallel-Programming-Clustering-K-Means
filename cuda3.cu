@@ -7,6 +7,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <algorithm>
+#include "kmeans/dataset.hpp"
+#include "kmeans/serial.hpp"
+#include <string>
 
 // Proposed initial configuration
 constexpr int D = 64;
@@ -34,7 +37,9 @@ __global__ void assignClusters(
     const float* points,
     const float* centroids,
     int* labels,
-    int N
+    int N,
+    int D,
+    int K
 ) {
     int t = threadIdx.x;
 
@@ -99,7 +104,8 @@ __global__ void accumulateClusters(
     const int* labels,
     double* sums,
     int* counts,
-    int N
+    int N,
+    int D
 ) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -121,7 +127,9 @@ __global__ void accumulateClusters(
 __global__ void updateCentroids(
     float* centroids,
     const double* sums,
-    const int* counts
+    const int* counts,
+    int D,
+    int K
 ) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -130,7 +138,9 @@ __global__ void updateCentroids(
     int cluster = idx / D;
 
     if (counts[cluster] > 0) {
-        centroids[idx] = sums[idx] / counts[cluster];
+    double reciprocal = 1.0 / static_cast<double>(counts[cluster]);
+
+    centroids[idx] = static_cast<float>(sums[idx] * reciprocal);
     }
     // Empty cluster: keep old centroid.
 }
@@ -140,7 +150,10 @@ void runCUDA3(
     const std::vector<float>& points,
     std::vector<float>& centroids,
     std::vector<int>& labels,
-    int N
+    int N,
+    int D,
+    int K,
+    int iterations
 ) {
     float *d_points = nullptr;
     float *d_centroids = nullptr;
@@ -176,26 +189,26 @@ void runCUDA3(
     int centerBlocks = (K * D + THREADS - 1) / THREADS;
     int assignBlocks = (N + COARSEN * THREADS - 1) / (COARSEN * THREADS);
 
-    for (int iteration = 0; iteration < ITERATIONS; iteration++) {
+    for (int iteration = 0; iteration < iterations; iteration++) {
 
         CUDA_CHECK(cudaMemset(d_sums, 0, sumBytes));
         CUDA_CHECK(cudaMemset(d_counts, 0, countBytes));
 
         assignClusters<<<assignBlocks, THREADS>>>(
-            d_points, d_centroids, d_labels, N
+            d_points, d_centroids, d_labels, N, D, K
         );
         CUDA_CHECK(cudaGetLastError());
 
         accumulateClusters<<<pointBlocks, THREADS>>>(
-            d_points, d_labels, d_sums, d_counts, N
+            d_points, d_labels, d_sums, d_counts, N, D
         );
         CUDA_CHECK(cudaGetLastError());
 
         updateCentroids<<<centerBlocks, THREADS>>>(
-            d_centroids, d_sums, d_counts
+            d_centroids, d_sums, d_counts, D, K
         );
         CUDA_CHECK(cudaGetLastError());
-    }
+            }
 
     CUDA_CHECK(cudaDeviceSynchronize());
 
@@ -273,120 +286,133 @@ void runSerial(
 }
 
 // LLM-generated: temporary deterministic test dataset
+
 int main(int argc, char** argv) {
-    int N = 4096;
+    try {
+        // Usage: ./cuda3 dataset.bin [iterations]
+        if (argc < 2 || argc > 3) {
+            std::cerr << "Usage: " << argv[0]
+                      << " dataset.bin [iterations]\n";
+            return 1;
+        }
 
-    if (argc > 1) {
-        N = std::atoi(argv[1]);
-    }
+        std::string path = argv[1];
+        int iterations = argc == 3 ? std::stoi(argv[2]) : 3;
 
-    if (N < K) {
-        std::cerr << "N must be at least K = " << K << '\n';
+        if (iterations <= 0) {
+            throw std::runtime_error("Iterations must be positive");
+        }
+
+        // 1. Load Mike's shared AoS dataset.
+        Dataset data = load_dataset(path);
+
+        if (data.truth.size() >
+            static_cast<size_t>(std::numeric_limits<int>::max())) {
+            throw std::runtime_error("Dataset too large for int indexing");
+        }
+
+        int N = static_cast<int>(data.truth.size());
+        int dimensions = data.D;
+        int clusters = data.K;
+
+        // 2. Initial centroids: first K points.
+        // These are already in the correct centroid-major layout.
+        size_t centerCount = size_t(clusters) * dimensions;
+
+        std::vector<float> initial(
+            data.points.begin(),
+            data.points.begin() + centerCount
+        );
+
+        std::vector<float> cpuCenters = initial;
+        std::vector<float> gpuCenters = initial;
+
+        std::vector<int> cpuLabels(N, -1);
+        std::vector<int> gpuLabels(N, -1);
+
+        // 3. Convert AoS points into CUDA 3's SoA layout.
+        std::vector<float> soaPoints(data.points.size());
+
+        for (int i = 0; i < N; i++) {
+            for (int d = 0; d < dimensions; d++) {
+                soaPoints[size_t(d) * N + i] =
+                    data.points[size_t(i) * dimensions + d];
+            }
+        }
+
+        // 4. Run Mike's independent serial reference.
+        std::vector<IterationStats> stats(iterations);
+
+        run_kmeans(
+            data.points,
+            cpuCenters,
+            cpuLabels,
+            N,
+            dimensions,
+            clusters,
+            stats
+        );
+
+        // 5. Run your coarsened CUDA 3 implementation.
+        runCUDA3(
+            soaPoints,
+            gpuCenters,
+            gpuLabels,
+            N,
+            dimensions,
+            clusters,
+            iterations
+        );
+
+        // 6. Compare outputs.
+        int labelMismatches = 0;
+        int centroidMismatches = 0;
+        float maxAbsError = 0.0f;
+
+        for (int i = 0; i < N; i++) {
+            if (cpuLabels[i] != gpuLabels[i]) {
+                if (labelMismatches == 0) {
+                    std::cout << "First differing point: " << i
+                              << " CPU=" << cpuLabels[i]
+                              << " GPU=" << gpuLabels[i] << '\n';
+                }
+                labelMismatches++;
+            }
+        }
+
+        for (size_t i = 0; i < centerCount; i++) {
+            float a = cpuCenters[i];
+            float b = gpuCenters[i];
+            float error = std::fabs(a - b);
+
+            maxAbsError = std::max(maxAbsError, error);
+
+            if (!std::isfinite(b) ||
+                error >= 1e-5f + 1e-5f * std::fabs(a)) {
+                centroidMismatches++;
+            }
+        }
+
+        std::cout << "Dataset: " << path << '\n';
+        std::cout << "N = " << N << '\n';
+        std::cout << "D = " << dimensions
+                  << ", K = " << clusters << '\n';
+        std::cout << "Iterations = " << iterations << '\n';
+        std::cout << "Label mismatches: " << labelMismatches << '\n';
+        std::cout << "Centroid mismatches: "
+                  << centroidMismatches << '\n';
+        std::cout << "Max centroid absolute error: "
+                  << maxAbsError << '\n';
+
+        bool passed =
+            labelMismatches == 0 && centroidMismatches == 0;
+
+        std::cout << (passed ? "PASS" : "FAIL") << '\n';
+        return passed ? 0 : 1;
+
+    } catch (const std::exception& error) {
+        std::cerr << "Error: " << error.what() << '\n';
         return 1;
     }
-
-    // SoA: points[d * N + i]
-    std::vector<float> points(size_t(N) * D);
-
-    std::mt19937 rng(0);
-    std::uniform_real_distribution<float> dist(0.0f, 1.0f);
-
-    for (float& x : points) {
-        x = dist(rng);
-    }
-
-    // Identical initial centroids for CPU and GPU
-    std::vector<float> initial(K * D);
-
-    for (int k = 0; k < K; k++) {
-        for (int d = 0; d < D; d++) {
-            initial[k * D + d] = points[d * N + k];
-        }
-    }
-
-    std::vector<float> cpuCenters = initial;
-    std::vector<float> gpuCenters = initial;
-
-    std::vector<int> cpuLabels(N);
-    std::vector<int> gpuLabels(N);
-
-    runSerial(points, cpuCenters, cpuLabels, N);
-    runCUDA3(points, gpuCenters, gpuLabels, N);
-
-
-if (N == 100000) {
-    int point = 63906;
-    int clusters[] = {11, 57};
-
-    std::cout << std::scientific;
-    std::cout.precision(12);
-
-    for (int k : clusters) {
-        double cpuDist = 0.0;
-        double gpuDist = 0.0;
-
-        for (int d = 0; d < D; d++) {
-            double value = points[d * N + point];
-
-            double cpuDiff = value - cpuCenters[k * D + d];
-            double gpuDiff = value - gpuCenters[k * D + d];
-
-            cpuDist += cpuDiff * cpuDiff;
-            gpuDist += gpuDiff * gpuDiff;
-        }
-
-        std::cout << "Cluster " << k << '\n';
-        std::cout << "  CPU distance: " << cpuDist << '\n';
-        std::cout << "  GPU distance: " << gpuDist << '\n';
-    }
 }
 
-
-    int labelMismatches = 0;
-    int centroidMismatches = 0;
-    float maxAbsError = 0.0f;
-
-    for (int i = 0; i < N; i++) {
-        if (cpuLabels[i] != gpuLabels[i]) {
-            labelMismatches++;
-        }
-    }
-
-    for (int i = 0; i < N; i++) {
-    if (cpuLabels[i] != gpuLabels[i]) {
-        std::cout << "First differing point: " << i << '\n';
-        std::cout << "CPU cluster: " << cpuLabels[i] << '\n';
-        std::cout << "GPU cluster: " << gpuLabels[i] << '\n';
-        break;
-    }
-}
-
-    for (int i = 0; i < K * D; i++) {
-        float a = cpuCenters[i];
-        float b = gpuCenters[i];
-        float error = std::fabs(a - b);
-
-        maxAbsError = std::max(maxAbsError, error);
-
-        if (!std::isfinite(b) ||
-            error >= 1e-5f + 1e-5f * std::fabs(a)) {
-            centroidMismatches++;
-        }
-    }
-
-    std::cout << "N = " << N << '\n';
-    std::cout << "D = " << D << ", K = " << K << '\n';
-    std::cout << "Iterations = " << ITERATIONS << '\n';
-    std::cout << "Label mismatches: " << labelMismatches << '\n';
-    std::cout << "Centroid mismatches: "
-              << centroidMismatches << '\n';
-    std::cout << "Max centroid absolute error: "
-              << maxAbsError << '\n';
-
-    bool passed =
-        labelMismatches == 0 && centroidMismatches == 0;
-
-    std::cout << (passed ? "PASS" : "FAIL") << '\n';
-
-    return passed ? 0 : 1;
-}
