@@ -24,42 +24,74 @@ constexpr int THREADS = 256;
     }                                                      \
 } while (0)
 
-// LLM-generated: assign each point to its nearest centroid
+
+constexpr int COARSEN = 2;
+
+// LLM-generated with student review:
+// Coarsened nearest-centroid assignment.
+// Each thread processes up to 2 points.
 __global__ void assignClusters(
     const float* points,
     const float* centroids,
     int* labels,
     int N
 ) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int t = threadIdx.x;
 
-    if (i >= N) return;
+    // Each block handles 2 * blockDim.x points.
+    int base = blockIdx.x * (COARSEN * blockDim.x);
 
-    float bestDistance = INFINITY;
-    int bestCluster = 0;
+    int i0 = base + t;
+    int i1 = base + blockDim.x + t;
 
+    float bestDist0 = INFINITY;
+    float bestDist1 = INFINITY;
+
+    int bestCluster0 = 0;
+    int bestCluster1 = 0;
+
+    // Compare both points against all K centroids.
     for (int k = 0; k < K; k++) {
-        float distance = 0.0f;
+
+        float dist0 = 0.0f;
+        float dist1 = 0.0f;
 
         for (int d = 0; d < D; d++) {
-            // SoA points: dimension-major
-            float value = points[d * N + i];
 
-            // Centroids: cluster-major
+            // Load this centroid coordinate once.
             float center = centroids[k * D + d];
 
-            float diff = value - center;
-            distance += diff * diff;
+            if (i0 < N) {
+                float diff0 = points[d * N + i0] - center;
+                dist0 += diff0 * diff0;
+            }
+
+            if (i1 < N) {
+                float diff1 = points[d * N + i1] - center;
+                dist1 += diff1 * diff1;
+            }
         }
 
-        if (distance < bestDistance) {
-            bestDistance = distance;
-            bestCluster = k;
+        if (i0 < N && dist0 < bestDist0) {
+            bestDist0 = dist0;
+            bestCluster0 = k;
+        }
+
+        if (i1 < N && dist1 < bestDist1) {
+            bestDist1 = dist1;
+            bestCluster1 = k;
         }
     }
 
-    labels[i] = bestCluster;
+    if (i0 < N) {
+        labels[i0] = bestCluster0;
+    }
+
+    if (i1 < N) {
+        labels[i1] = bestCluster1;
+    }
 }
+
 
 // LLM-generated: accumulate coordinates and cluster counts
 __global__ void accumulateClusters(
@@ -142,13 +174,14 @@ void runCUDA3(
 
     int pointBlocks = (N + THREADS - 1) / THREADS;
     int centerBlocks = (K * D + THREADS - 1) / THREADS;
+    int assignBlocks = (N + COARSEN * THREADS - 1) / (COARSEN * THREADS);
 
     for (int iteration = 0; iteration < ITERATIONS; iteration++) {
 
         CUDA_CHECK(cudaMemset(d_sums, 0, sumBytes));
         CUDA_CHECK(cudaMemset(d_counts, 0, countBytes));
 
-        assignClusters<<<pointBlocks, THREADS>>>(
+        assignClusters<<<assignBlocks, THREADS>>>(
             d_points, d_centroids, d_labels, N
         );
         CUDA_CHECK(cudaGetLastError());
