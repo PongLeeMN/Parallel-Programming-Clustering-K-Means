@@ -189,6 +189,13 @@ void runCUDA3(
     int centerBlocks = (K * D + THREADS - 1) / THREADS;
     int assignBlocks = (N + COARSEN * THREADS - 1) / (COARSEN * THREADS);
 
+    cudaEvent_t start, stop;
+
+    CUDA_CHECK(cudaEventCreate(&start));
+    CUDA_CHECK(cudaEventCreate(&stop));
+
+    CUDA_CHECK(cudaEventRecord(start));
+
     for (int iteration = 0; iteration < iterations; iteration++) {
 
         CUDA_CHECK(cudaMemset(d_sums, 0, sumBytes));
@@ -209,6 +216,19 @@ void runCUDA3(
         );
         CUDA_CHECK(cudaGetLastError());
             }
+
+    CUDA_CHECK(cudaEventRecord(stop));
+    CUDA_CHECK(cudaEventSynchronize(stop));
+
+    float kernelMs = 0.0f;
+
+    CUDA_CHECK(cudaEventElapsedTime(&kernelMs, start, stop));
+
+    std::cout << "GPU computation time: "
+          << kernelMs << " ms\n";
+
+    CUDA_CHECK(cudaEventDestroy(start));
+    CUDA_CHECK(cudaEventDestroy(stop));
 
     CUDA_CHECK(cudaDeviceSynchronize());
 
