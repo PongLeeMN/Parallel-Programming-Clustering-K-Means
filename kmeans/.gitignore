@@ -1,0 +1,5 @@
+/generate_dataset
+/serial
+/omp
+/datasets/*.bin
+/datasets/*.bin.tmp
