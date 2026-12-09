@@ -23,6 +23,26 @@ int main(int argc, char **argv) {
   std::cout << "dataset=" << datasetPath << " iterations=" << iterations
             << " threads_per_block=" << threadsPerBlock << '\n';
 
+  Dataset dataset;
+  try {
+    dataset = load_dataset(datasetPath);
+  } catch (const std::exception &error) {
+    std::cerr << "Error: " << error.what() << '\n';
+    return 1;
+  }
+  const std::size_t numPoints = dataset.truth.size();
+  const int numDimensions = dataset.D;
+  const int numClusters = dataset.K;
+  const std::size_t centroidBytes =
+      static_cast<std::size_t>(numClusters) * numDimensions * sizeof(float);
+
+  cudaDeviceProp deviceProperties;
+  cudaGetDeviceProperties(&deviceProperties, 0);
+  std::cout << "GPU=" << deviceProperties.name << '\n'
+            << "N=" << numPoints << " D=" << numDimensions << " K=" << numClusters << '\n'
+            << "centroid_bytes=" << centroidBytes
+            << " shared_memory_limit_bytes=" << deviceProperties.sharedMemPerBlock << '\n';
+
   return 0;
 }
 
