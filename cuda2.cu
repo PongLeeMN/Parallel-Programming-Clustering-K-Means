@@ -1,12 +1,12 @@
 #include <cuda_runtime.h>
 
 #include "kmeans/dataset.hpp"
-
+#include "kmeans/serial.hpp"
 #include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <string>
-
+#include <vector>
 
 int main(int argc, char **argv) {
   if (argc != 4) {
@@ -42,6 +42,21 @@ int main(int argc, char **argv) {
             << "N=" << numPoints << " D=" << numDimensions << " K=" << numClusters << '\n'
             << "centroid_bytes=" << centroidBytes
             << " shared_memory_limit_bytes=" << deviceProperties.sharedMemPerBlock << '\n';
+
+  const std::vector<float> initialCentroids(
+      dataset.points.begin(), dataset.points.begin() + numClusters * numDimensions);
+
+  std::vector<float> referenceCentroids = initialCentroids;
+  std::vector<int> referenceLabels(numPoints, -1);
+  std::vector<IterationStats> referenceStats(iterations);
+  run_kmeans(dataset.points, referenceCentroids, referenceLabels, numPoints, numDimensions,
+             numClusters, referenceStats);
+
+  long long referenceLabelSum = 0;
+  for (const int label : referenceLabels) {
+    referenceLabelSum += label;
+  }
+  std::cout << "reference_label_checksum=" << referenceLabelSum << '\n';
 
   return 0;
 }
