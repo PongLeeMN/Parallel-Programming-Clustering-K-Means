@@ -8,6 +8,13 @@
 #include <string>
 #include <vector>
 
+void checkCuda(cudaError_t status) {
+  if (status != cudaSuccess) {
+    std::cerr << "CUDA error: " << cudaGetErrorString(status) << '\n';
+    std::exit(1);
+  }
+}
+
 int main(int argc, char **argv) {
   if (argc != 4) {
     std::cerr << "Usage: " << argv[0] << " dataset.bin iterations threads_per_block\n";
@@ -57,6 +64,33 @@ int main(int argc, char **argv) {
     referenceLabelSum += label;
   }
   std::cout << "reference_label_checksum=" << referenceLabelSum << '\n';
+
+  if (centroidBytes > deviceProperties.sharedMemPerBlock) {
+    std::cerr << "centroids do not fit in shared memory\n";
+    return 1;
+  }
+  const std::size_t pointBytes = numPoints * numDimensions * sizeof(float);
+  const std::size_t labelBytes = numPoints * sizeof(int);
+  const std::size_t sumBytes =
+      static_cast<std::size_t>(numClusters) * numDimensions * sizeof(double);
+  const std::size_t countBytes = numClusters * sizeof(int);
+
+  float *devicePoints = nullptr;
+  float *deviceCentroids = nullptr;
+  int *deviceLabels = nullptr;
+  double *deviceClusterSums = nullptr;
+  int *deviceClusterCounts = nullptr;
+  checkCuda(cudaMalloc(&devicePoints, pointBytes));
+  checkCuda(cudaMalloc(&deviceCentroids, centroidBytes));
+  checkCuda(cudaMalloc(&deviceLabels, labelBytes));
+  checkCuda(cudaMalloc(&deviceClusterSums, sumBytes));
+  checkCuda(cudaMalloc(&deviceClusterCounts, countBytes));
+
+  checkCuda(cudaMemcpy(devicePoints, dataset.points.data(), pointBytes, cudaMemcpyHostToDevice));
+  checkCuda(cudaMemcpy(deviceCentroids, initialCentroids.data(), centroidBytes,
+                       cudaMemcpyHostToDevice));
+  std::cout << "gpu_bytes_allocated="
+            << pointBytes + centroidBytes + labelBytes + sumBytes + countBytes << '\n';
 
   return 0;
 }
