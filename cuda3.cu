@@ -15,14 +15,15 @@
 constexpr int D = 64;
 constexpr int K = 64;
 constexpr int ITERATIONS = 10;
-constexpr int THREADS = 256;
 
 // LLM-generated: CUDA error-checking utility
 #define CUDA_CHECK(call) do {                              \
     cudaError_t err = (call);                              \
     if (err != cudaSuccess) {                              \
-        std::cerr << "CUDA error: "                         \
-                  << cudaGetErrorString(err) << '\n';       \
+        std::cerr << "CUDA error at "                       \
+          << __FILE__ << ":" << __LINE__                    \
+          << " - " << cudaGetErrorString(err)               \
+          << '\n';                                          \
         std::exit(EXIT_FAILURE);                           \
     }                                                      \
 } while (0)
@@ -32,7 +33,7 @@ constexpr int COARSEN = 2;
 
 // LLM-generated with student review:
 // Coarsened nearest-centroid assignment.
-// Each thread processes up to 2 points.
+// Each thread processes up to COARSEN points.
 __global__ void assignClusters(
     const float* points,
     const float* centroids,
@@ -43,7 +44,7 @@ __global__ void assignClusters(
 ) {
     int t = threadIdx.x;
 
-    // Each block handles 2 * blockDim.x points.
+    // Each block handles COARSEN * blockDim.x points.
     int base = blockIdx.x * (COARSEN * blockDim.x);
 
     int i0 = base + t;
@@ -146,6 +147,7 @@ __global__ void updateCentroids(
 }
 
 // LLM-generated: host-side GPU K-means orchestration
+
 void runCUDA3(
     const std::vector<float>& points,
     std::vector<float>& centroids,
@@ -153,27 +155,35 @@ void runCUDA3(
     int N,
     int D,
     int K,
-    int iterations
+    int iterations,
+    int threads
 ) {
-    float *d_points = nullptr;
-    float *d_centroids = nullptr;
-    double *d_sums = nullptr;
-    int *d_labels = nullptr;
-    int *d_counts = nullptr;
+    float* d_points = nullptr;
+    float* d_centroids = nullptr;
+    double* d_sums = nullptr;
+    int* d_labels = nullptr;
+    int* d_counts = nullptr;
 
-    
     size_t pointBytes = size_t(N) * D * sizeof(float);
     size_t centerBytes = size_t(K) * D * sizeof(float);
     size_t sumBytes = size_t(K) * D * sizeof(double);
     size_t labelBytes = size_t(N) * sizeof(int);
     size_t countBytes = size_t(K) * sizeof(int);
 
-
     CUDA_CHECK(cudaMalloc(&d_points, pointBytes));
     CUDA_CHECK(cudaMalloc(&d_centroids, centerBytes));
     CUDA_CHECK(cudaMalloc(&d_sums, sumBytes));
     CUDA_CHECK(cudaMalloc(&d_labels, labelBytes));
     CUDA_CHECK(cudaMalloc(&d_counts, countBytes));
+
+
+    cudaEvent_t transferStart, transferStop;
+
+    CUDA_CHECK(cudaEventCreate(&transferStart));
+    CUDA_CHECK(cudaEventCreate(&transferStop));
+
+    // Start timing transfers to the GPU.
+    CUDA_CHECK(cudaEventRecord(transferStart));
 
     CUDA_CHECK(cudaMemcpy(
         d_points, points.data(), pointBytes,
@@ -185,14 +195,41 @@ void runCUDA3(
         cudaMemcpyHostToDevice
     ));
 
-    int pointBlocks = (N + THREADS - 1) / THREADS;
-    int centerBlocks = (K * D + THREADS - 1) / THREADS;
-    int assignBlocks = (N + COARSEN * THREADS - 1) / (COARSEN * THREADS);
+    // Stop timing transfers.
+    CUDA_CHECK(cudaEventRecord(transferStop));
+    CUDA_CHECK(cudaEventSynchronize(transferStop));
 
+    float h2dMs = 0.0f;
+
+    CUDA_CHECK(cudaEventElapsedTime(
+        &h2dMs, transferStart, transferStop
+    ));
+
+    std::cout << "Host-to-device transfer: "
+            << h2dMs << " ms\n";
+
+    CUDA_CHECK(cudaEventDestroy(transferStart));
+    CUDA_CHECK(cudaEventDestroy(transferStop));
+
+
+    int pointBlocks = (N + threads - 1) / threads;
+    int centerBlocks = (K * D + threads - 1) / threads;
+    int assignBlocks = (N + COARSEN * threads - 1) / (COARSEN * threads);
+
+
+    // Events for overall GPU computation.
     cudaEvent_t start, stop;
-
     CUDA_CHECK(cudaEventCreate(&start));
     CUDA_CHECK(cudaEventCreate(&stop));
+
+    // Separate assignment events for each iteration.
+    std::vector<cudaEvent_t> assignStarts(iterations);
+    std::vector<cudaEvent_t> assignStops(iterations);
+
+    for (int i = 0; i < iterations; i++) {
+        CUDA_CHECK(cudaEventCreate(&assignStarts[i]));
+        CUDA_CHECK(cudaEventCreate(&assignStops[i]));
+    }
 
     CUDA_CHECK(cudaEventRecord(start));
 
@@ -201,55 +238,121 @@ void runCUDA3(
         CUDA_CHECK(cudaMemset(d_sums, 0, sumBytes));
         CUDA_CHECK(cudaMemset(d_counts, 0, countBytes));
 
-        assignClusters<<<assignBlocks, THREADS>>>(
+        // Start measuring assignment.
+        CUDA_CHECK(cudaEventRecord(assignStarts[iteration]));
+
+        assignClusters<<<assignBlocks, threads>>>(
             d_points, d_centroids, d_labels, N, D, K
         );
         CUDA_CHECK(cudaGetLastError());
 
-        accumulateClusters<<<pointBlocks, THREADS>>>(
+        CUDA_CHECK(cudaEventRecord(assignStops[iteration]));
+
+        accumulateClusters<<<pointBlocks, threads>>>(
             d_points, d_labels, d_sums, d_counts, N, D
         );
         CUDA_CHECK(cudaGetLastError());
-
-        updateCentroids<<<centerBlocks, THREADS>>>(
+        updateCentroids<<<centerBlocks, threads>>>(
             d_centroids, d_sums, d_counts, D, K
         );
         CUDA_CHECK(cudaGetLastError());
-            }
+    }
 
+    // Finish overall GPU computation timing.
     CUDA_CHECK(cudaEventRecord(stop));
     CUDA_CHECK(cudaEventSynchronize(stop));
 
+    // Calculate total assignment time.
+    float totalAssignMs = 0.0f;
+
+    for (int i = 0; i < iterations; i++) {
+        float assignMs = 0.0f;
+
+        CUDA_CHECK(cudaEventElapsedTime(
+            &assignMs,
+            assignStarts[i],
+            assignStops[i]
+        ));
+
+        totalAssignMs += assignMs;
+    }
+
+    // Calculate total iterative GPU computation time.
     float kernelMs = 0.0f;
 
-    CUDA_CHECK(cudaEventElapsedTime(&kernelMs, start, stop));
+    CUDA_CHECK(cudaEventElapsedTime(
+        &kernelMs, start, stop
+    ));
+
+    std::cout << "Assignment time: "
+              << totalAssignMs << " ms\n";
 
     std::cout << "GPU computation time: "
-          << kernelMs << " ms\n";
+              << kernelMs << " ms\n";
+
+    // Destroy CUDA events.
+    for (int i = 0; i < iterations; i++) {
+        CUDA_CHECK(cudaEventDestroy(assignStarts[i]));
+        CUDA_CHECK(cudaEventDestroy(assignStops[i]));
+    }
 
     CUDA_CHECK(cudaEventDestroy(start));
     CUDA_CHECK(cudaEventDestroy(stop));
 
-    CUDA_CHECK(cudaDeviceSynchronize());
+    // Copy results back to CPU.
+
+    cudaEvent_t d2hStart, d2hStop;
+
+    CUDA_CHECK(cudaEventCreate(&d2hStart));
+    CUDA_CHECK(cudaEventCreate(&d2hStop));
+
+    // Start timing GPU-to-CPU transfers.
+    CUDA_CHECK(cudaEventRecord(d2hStart));
 
     CUDA_CHECK(cudaMemcpy(
         centroids.data(), d_centroids, centerBytes,
         cudaMemcpyDeviceToHost
     ));
 
-    // These labels correspond to the last assignment
-    // phase, before its centroid update.
     CUDA_CHECK(cudaMemcpy(
         labels.data(), d_labels, labelBytes,
         cudaMemcpyDeviceToHost
     ));
 
+    // Stop timing transfers.
+    CUDA_CHECK(cudaEventRecord(d2hStop));
+    CUDA_CHECK(cudaEventSynchronize(d2hStop));
+
+    float d2hMs = 0.0f;
+
+    CUDA_CHECK(cudaEventElapsedTime(
+        &d2hMs, d2hStart, d2hStop
+    ));
+
+    CUDA_CHECK(cudaEventDestroy(d2hStart));
+    CUDA_CHECK(cudaEventDestroy(d2hStop));
+
+    // Standardized benchmark measurements.
+    float transferMs = h2dMs + d2hMs;
+    float totalMs = transferMs + kernelMs;
+
+    std::cout << "GPU T_transfer: "
+            << transferMs << " ms\n";
+
+    std::cout << "GPU T_kernel: "
+            << kernelMs << " ms\n";
+
+    std::cout << "GPU T_total: "
+            << totalMs << " ms\n";
+
+    // Free GPU memory.
     CUDA_CHECK(cudaFree(d_points));
     CUDA_CHECK(cudaFree(d_centroids));
     CUDA_CHECK(cudaFree(d_sums));
     CUDA_CHECK(cudaFree(d_labels));
     CUDA_CHECK(cudaFree(d_counts));
 }
+
 
 
 // LLM-generated: single-threaded reference for Pass 1
@@ -307,61 +410,103 @@ void runSerial(
 
 // LLM-generated: temporary deterministic test dataset
 
+
 int main(int argc, char** argv) {
     try {
-        // Usage: ./cuda3 dataset.bin [iterations]
-        if (argc < 2 || argc > 3) {
+        // Standard format:
+        // ./cuda3 dataset.bin iterations threads
+
+        if (argc != 4 && argc != 5) {
             std::cerr << "Usage: " << argv[0]
-                      << " dataset.bin [iterations]\n";
+                      << " dataset.bin iterations threads\n";
             return 1;
         }
 
+        // Read command-line arguments.
         std::string path = argv[1];
-        int iterations = argc == 3 ? std::stoi(argv[2]) : 3;
+        int iterations = std::stoi(argv[2]);
+        int threads = std::stoi(argv[3]);
 
-        if (iterations <= 0) {
-            throw std::runtime_error("Iterations must be positive");
+        bool benchmarkMode = false;
+
+        if (argc == 5) {
+            if (std::string(argv[4]) != "--benchmark") {
+                throw std::runtime_error("Unknown argument");
+            }
+            benchmarkMode = true;
         }
 
-        // 1. Load Mike's shared AoS dataset.
+        if (iterations <= 0) {
+            throw std::runtime_error(
+                "Iterations must be positive"
+            );
+        }
+
+        if (threads < 32 || threads > 1024 ||
+            threads % 32 != 0) {
+            throw std::runtime_error(
+                "Threads must be a multiple of 32 "
+                "between 32 and 1024"
+            );
+        }
+
+        // Load Mike's shared dataset (AoS layout).
         Dataset data = load_dataset(path);
 
         if (data.truth.size() >
-            static_cast<size_t>(std::numeric_limits<int>::max())) {
-            throw std::runtime_error("Dataset too large for int indexing");
+            static_cast<size_t>(
+                std::numeric_limits<int>::max()
+            )) {
+            throw std::runtime_error(
+                "Dataset too large for int indexing"
+            );
         }
 
         int N = static_cast<int>(data.truth.size());
         int dimensions = data.D;
         int clusters = data.K;
 
-        // 2. Initial centroids: first K points.
-        // These are already in the correct centroid-major layout.
-        size_t centerCount = size_t(clusters) * dimensions;
+        // Initialize centroids using the first K points.
+        size_t centerCount =
+            size_t(clusters) * dimensions;
 
         std::vector<float> initial(
             data.points.begin(),
             data.points.begin() + centerCount
         );
 
+        // Identical initial centroids for CPU and GPU.
         std::vector<float> cpuCenters = initial;
         std::vector<float> gpuCenters = initial;
 
         std::vector<int> cpuLabels(N, -1);
         std::vector<int> gpuLabels(N, -1);
 
-        // 3. Convert AoS points into CUDA 3's SoA layout.
+        // Convert Mike's AoS dataset into SoA for CUDA 3.
+        // AoS indexing: points[i * D + d]
+        // SoA indexing: points[d * N + i]
         std::vector<float> soaPoints(data.points.size());
 
         for (int i = 0; i < N; i++) {
             for (int d = 0; d < dimensions; d++) {
                 soaPoints[size_t(d) * N + i] =
-                    data.points[size_t(i) * dimensions + d];
+                    data.points[
+                        size_t(i) * dimensions + d
+                    ];
             }
         }
 
-        // 4. Run Mike's independent serial reference.
+        // Run Mike's independent CPU reference.
         std::vector<IterationStats> stats(iterations);
+
+        if (!benchmarkMode) {
+            std::vector<IterationStats> stats(iterations);
+
+            run_kmeans(
+                data.points, cpuCenters, cpuLabels,
+                N, dimensions, clusters, stats
+            );
+        }
 
         run_kmeans(
             data.points,
@@ -373,7 +518,7 @@ int main(int argc, char** argv) {
             stats
         );
 
-        // 5. Run your coarsened CUDA 3 implementation.
+        // Run CUDA 3 using the requested block size.
         runCUDA3(
             soaPoints,
             gpuCenters,
@@ -381,21 +526,30 @@ int main(int argc, char** argv) {
             N,
             dimensions,
             clusters,
-            iterations
+            iterations,
+            threads
         );
+        if (benchmarkMode) {
+            std::cout << "BENCHMARK (CPU verification skipped)\n";
+            return 0;
+        }
 
-        // 6. Compare outputs.
+        // Compare GPU output with CPU reference.
         int labelMismatches = 0;
         int centroidMismatches = 0;
         float maxAbsError = 0.0f;
 
         for (int i = 0; i < N; i++) {
             if (cpuLabels[i] != gpuLabels[i]) {
+
                 if (labelMismatches == 0) {
-                    std::cout << "First differing point: " << i
-                              << " CPU=" << cpuLabels[i]
-                              << " GPU=" << gpuLabels[i] << '\n';
+                    std::cout
+                        << "First differing point: " << i
+                        << " CPU=" << cpuLabels[i]
+                        << " GPU=" << gpuLabels[i]
+                        << '\n';
                 }
+
                 labelMismatches++;
             }
         }
@@ -405,34 +559,52 @@ int main(int argc, char** argv) {
             float b = gpuCenters[i];
             float error = std::fabs(a - b);
 
-            maxAbsError = std::max(maxAbsError, error);
+            maxAbsError = std::max(
+                maxAbsError, error
+            );
 
             if (!std::isfinite(b) ||
-                error >= 1e-5f + 1e-5f * std::fabs(a)) {
+                error >= 1e-5f +
+                         1e-5f * std::fabs(a)) {
                 centroidMismatches++;
             }
         }
 
+        // Display correctness results.
         std::cout << "Dataset: " << path << '\n';
         std::cout << "N = " << N << '\n';
+
         std::cout << "D = " << dimensions
                   << ", K = " << clusters << '\n';
-        std::cout << "Iterations = " << iterations << '\n';
-        std::cout << "Label mismatches: " << labelMismatches << '\n';
+
+        std::cout << "Iterations = "
+                  << iterations << '\n';
+
+        std::cout << "Threads per block = "
+                  << threads << '\n';
+
+        std::cout << "Label mismatches: "
+                  << labelMismatches << '\n';
+
         std::cout << "Centroid mismatches: "
                   << centroidMismatches << '\n';
+
         std::cout << "Max centroid absolute error: "
                   << maxAbsError << '\n';
 
         bool passed =
-            labelMismatches == 0 && centroidMismatches == 0;
+            labelMismatches == 0 &&
+            centroidMismatches == 0;
 
-        std::cout << (passed ? "PASS" : "FAIL") << '\n';
+        std::cout
+            << (passed ? "PASS" : "FAIL")
+            << '\n';
+
         return passed ? 0 : 1;
 
     } catch (const std::exception& error) {
-        std::cerr << "Error: " << error.what() << '\n';
+        std::cerr << "Error: "
+                  << error.what() << '\n';
         return 1;
     }
 }
-

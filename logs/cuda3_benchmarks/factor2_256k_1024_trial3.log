@@ -1,0 +1,7 @@
+Host-to-device transfer: 7.86739 ms
+Assignment time: 23.2223 ms
+GPU computation time: 29.3919 ms
+GPU T_transfer: 8.01715 ms
+GPU T_kernel: 29.3919 ms
+GPU T_total: 37.409 ms
+BENCHMARK (CPU verification skipped)

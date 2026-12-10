@@ -1,0 +1,17 @@
+========= COMPUTE-SANITIZER
+Host-to-device transfer: 0.472064 ms
+Assignment time: 102.233 ms
+GPU computation time: 104.65 ms
+GPU T_transfer: 0.78144 ms
+GPU T_kernel: 104.65 ms
+GPU T_total: 105.431 ms
+Dataset: kmeans/datasets/small.bin
+N = 256
+D = 64, K = 64
+Iterations = 3
+Threads per block = 256
+Label mismatches: 0
+Centroid mismatches: 0
+Max centroid absolute error: 0
+PASS
+========= ERROR SUMMARY: 0 errors
