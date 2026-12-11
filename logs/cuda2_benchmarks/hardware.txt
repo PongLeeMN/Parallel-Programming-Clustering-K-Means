@@ -1,0 +1,6 @@
+GPU: NVIDIA A100-PCIE-40GB
+CPU: AMD EPYC 7543 32-Core Processor
+Dataset: kmeans/datasets/64k.bin
+Iterations: 10
+Threads per block: (128, 256, 512, 1024)
+Trials per setting: 5

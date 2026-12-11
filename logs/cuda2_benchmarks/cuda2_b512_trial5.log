@@ -1,0 +1,10 @@
+$ ./cuda2 kmeans/datasets/64k.bin 10 512
+dataset=kmeans/datasets/64k.bin iterations=10 threads_per_block=512
+GPU=NVIDIA A100-PCIE-40GB
+N=65536 D=128 K=64
+GPU T_transfer: 2.58323 ms
+GPU T_kernel: 122.601 ms
+GPU T_total: 125.185 ms
+Label mismatches: 0
+Centroid mismatches: 0
+PASS
