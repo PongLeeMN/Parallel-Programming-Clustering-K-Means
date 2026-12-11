@@ -1,5 +1,4 @@
 #include <cuda_runtime.h>
-
 #include "kmeans/dataset.hpp"
 #include "kmeans/serial.hpp"
 #include <cstdlib>
@@ -7,12 +6,75 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <cfloat>
 
 void checkCuda(cudaError_t status) {
   if (status != cudaSuccess) {
     std::cerr << "CUDA error: " << cudaGetErrorString(status) << '\n';
     std::exit(1);
   }
+}
+
+__global__ void assignPointsToNearestCentroid(const float *points, const float *centroids,
+                                              int *labels, int numPoints, int numDimensions,
+                                              int numClusters) {
+  extern __shared__ float sharedCentroids[];
+  const int numCentroidValues = numClusters * numDimensions;
+  for (int valueIndex = threadIdx.x; valueIndex < numCentroidValues; valueIndex += blockDim.x) {
+    sharedCentroids[valueIndex] = centroids[valueIndex];
+  }
+  __syncthreads();
+
+  const int pointIndex = blockIdx.x * blockDim.x + threadIdx.x;
+  if (pointIndex >= numPoints) {
+    return;
+  }
+  const float *point = points + static_cast<size_t>(pointIndex) * numDimensions;
+  int nearestCluster = 0;
+  float nearestDistance = FLT_MAX;
+  for (int cluster = 0; cluster < numClusters; ++cluster) {
+    const float *centroid = sharedCentroids + cluster * numDimensions;
+    float distance = 0.0f;
+    for (int dimension = 0; dimension < numDimensions; ++dimension) {
+      const float difference = point[dimension] - centroid[dimension];
+      distance += difference * difference;
+    }
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      nearestCluster = cluster;
+    }
+  }
+  labels[pointIndex] = nearestCluster;
+}
+
+__global__ void addPointsToClusterSums(const float *points, const int *labels,
+                                       double *clusterSums, int *clusterCounts, int numPoints,
+                                       int numDimensions) {
+  const int pointIndex = blockIdx.x * blockDim.x + threadIdx.x;
+  if (pointIndex >= numPoints) {
+    return;
+  }
+  const float *point = points + static_cast<size_t>(pointIndex) * numDimensions;
+  const int cluster = labels[pointIndex];
+  atomicAdd(&clusterCounts[cluster], 1);
+  for (int dimension = 0; dimension < numDimensions; ++dimension) {
+    atomicAdd(&clusterSums[cluster * numDimensions + dimension],
+              static_cast<double>(point[dimension]));
+  }
+}
+
+__global__ void divideSumsByCounts(float *centroids, const double *clusterSums,
+                                   const int *clusterCounts, int numClusters,
+                                   int numDimensions) {
+  const int valueIndex = blockIdx.x * blockDim.x + threadIdx.x;
+  if (valueIndex >= numClusters * numDimensions) {
+    return;
+  }
+  const int count = clusterCounts[valueIndex / numDimensions];
+  if (count == 0) {
+    return;
+  }
+  centroids[valueIndex] = static_cast<float>(clusterSums[valueIndex] * (1.0 / count));
 }
 
 int main(int argc, char **argv) {
