@@ -1,0 +1,11 @@
+========= COMPUTE-SANITIZER
+dataset=kmeans/datasets/small.bin iterations=3 threads_per_block=256
+GPU=NVIDIA A100-PCIE-40GB
+N=256 D=64 K=64
+GPU T_transfer: 1.24883 ms
+GPU T_kernel: 116.38 ms
+GPU T_total: 117.628 ms
+Label mismatches: 0
+Centroid mismatches: 0
+PASS
+========= ERROR SUMMARY: 0 errors
