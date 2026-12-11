@@ -1,0 +1,10 @@
+$ ./cuda1_shared kmeans/datasets/64k.bin 10 256
+CUDA 1 shared dataset: kmeans/datasets/64k.bin
+N=65536 D=128 K=64 iterations=10 threads/block=256 seed=42
+Label mismatches: 0
+Centroid mismatches: 0
+Max centroid absolute error: 0.000000
+GPU T_transfer: 1.989705 ms
+GPU T_kernel: 28.713984 ms
+GPU T_total: 30.703689 ms
+PASS

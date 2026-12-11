@@ -1,0 +1,5 @@
+dataset,iterations,threads_per_block,median_transfer_ms,median_kernel_ms,median_total_ms
+kmeans/datasets/64k.bin,10,128,1.895356,27.076609,28.971965
+kmeans/datasets/64k.bin,10,256,2.494771,28.048384,30.57222
+kmeans/datasets/64k.bin,10,512,2.61607,28.784639,31.110508
+kmeans/datasets/64k.bin,10,1024,2.501201,27.729919,30.23112

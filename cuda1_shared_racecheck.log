@@ -1,0 +1,11 @@
+========= COMPUTE-SANITIZER
+CUDA 1 shared dataset: kmeans/datasets/small.bin
+N=256 D=64 K=64 iterations=10 threads/block=256 seed=42
+Label mismatches: 0
+Centroid mismatches: 0
+Max centroid absolute error: 0.000000
+GPU T_transfer: 7.917964 ms
+GPU T_kernel: 150.958084 ms
+GPU T_total: 158.876048 ms
+PASS
+========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)

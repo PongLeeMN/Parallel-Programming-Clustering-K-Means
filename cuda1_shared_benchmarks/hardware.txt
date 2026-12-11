@@ -1,0 +1,7 @@
+GPU: NVIDIA A100-PCIE-40GB
+CPU: AMD EPYC 7543 32-Core Processor
+Dataset: kmeans/datasets/64k.bin
+Iterations: 10
+Blocks: (128, 256, 512, 1024)
+Trials per block: 5
+Compiler flag: --fmad=false (confirm in your build command)
