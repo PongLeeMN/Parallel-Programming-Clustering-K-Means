@@ -149,11 +149,20 @@ int main(int argc, char **argv) {
   checkCuda(cudaMalloc(&deviceClusterSums, sumBytes));
   checkCuda(cudaMalloc(&deviceClusterCounts, countBytes));
 
+  cudaEvent_t startEvent;
+  cudaEvent_t dataOnGpuEvent;
+  cudaEvent_t computeDoneEvent;
+  cudaEvent_t resultsOnCpuEvent;
+  checkCuda(cudaEventCreate(&startEvent));
+  checkCuda(cudaEventCreate(&dataOnGpuEvent));
+  checkCuda(cudaEventCreate(&computeDoneEvent));
+  checkCuda(cudaEventCreate(&resultsOnCpuEvent));
+  checkCuda(cudaEventRecord(startEvent));
+
   checkCuda(cudaMemcpy(devicePoints, dataset.points.data(), pointBytes, cudaMemcpyHostToDevice));
-  checkCuda(cudaMemcpy(deviceCentroids, initialCentroids.data(), centroidBytes,
-                       cudaMemcpyHostToDevice));
-  std::cout << "gpu_bytes_allocated="
-            << pointBytes + centroidBytes + labelBytes + sumBytes + countBytes << '\n';
+  checkCuda(cudaMemcpy(deviceCentroids, initialCentroids.data(), centroidBytes, cudaMemcpyHostToDevice));
+  checkCuda(cudaEventRecord(dataOnGpuEvent));
+  std::cout << "gpu_bytes_allocated=" << pointBytes + centroidBytes + labelBytes + sumBytes + countBytes << '\n';
   const int pointBlocks = (static_cast<int>(numPoints) + threadsPerBlock - 1) / threadsPerBlock;
   const int centroidBlocks =
       (numClusters * numDimensions + threadsPerBlock - 1) / threadsPerBlock;
@@ -171,12 +180,25 @@ int main(int argc, char **argv) {
   }
   checkCuda(cudaGetLastError());
   checkCuda(cudaDeviceSynchronize());
+  checkCuda(cudaEventRecord(computeDoneEvent));
 
   std::vector<int> gpuLabels(numPoints);
   std::vector<float> gpuCentroids(numClusters * numDimensions);
   checkCuda(cudaMemcpy(gpuLabels.data(), deviceLabels, labelBytes, cudaMemcpyDeviceToHost));
   checkCuda(cudaMemcpy(gpuCentroids.data(), deviceCentroids, centroidBytes,
                        cudaMemcpyDeviceToHost));
+  checkCuda(cudaEventRecord(resultsOnCpuEvent));
+  checkCuda(cudaEventSynchronize(resultsOnCpuEvent));
+
+  float copyToGpuMs = 0.0f;
+  float computeMs = 0.0f;
+  float copyToCpuMs = 0.0f;
+  checkCuda(cudaEventElapsedTime(&copyToGpuMs, startEvent, dataOnGpuEvent));
+  checkCuda(cudaEventElapsedTime(&computeMs, dataOnGpuEvent, computeDoneEvent));
+  checkCuda(cudaEventElapsedTime(&copyToCpuMs, computeDoneEvent, resultsOnCpuEvent));
+  std::cout << "GPU T_transfer: " << copyToGpuMs + copyToCpuMs << " ms\n"
+            << "GPU T_kernel: " << computeMs << " ms\n"
+            << "GPU T_total: " << copyToGpuMs + computeMs + copyToCpuMs << " ms\n";
 
   std::size_t labelMismatches = 0;
   for (std::size_t pointIndex = 0; pointIndex < numPoints; ++pointIndex) {
