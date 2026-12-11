@@ -1,0 +1,9 @@
+$ ./cuda1_2gpu kmeans/datasets/64k.bin 10 128 1 --skip-verify
+CUDA1 multi-GPU experiment: kmeans/datasets/64k.bin
+N=65536 D=128 K=64 iterations=10 threads/block=128 GPUs=1 seed=42
+Static input H2D: 2.426654 ms
+Iteration wall time: 28.591617 ms
+  of which CPU centroid merge/update: 0.057929 ms
+Final labels D2H: 0.046287 ms
+End-to-end timed work: 31.064558 ms
+Verification: SKIPPED (benchmark only)
