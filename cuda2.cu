@@ -109,9 +109,7 @@ int main(int argc, char **argv) {
   cudaDeviceProp deviceProperties;
   cudaGetDeviceProperties(&deviceProperties, 0);
   std::cout << "GPU=" << deviceProperties.name << '\n'
-            << "N=" << numPoints << " D=" << numDimensions << " K=" << numClusters << '\n'
-            << "centroid_bytes=" << centroidBytes
-            << " shared_memory_limit_bytes=" << deviceProperties.sharedMemPerBlock << '\n';
+            << "N=" << numPoints << " D=" << numDimensions << " K=" << numClusters << '\n';
 
   const std::vector<float> initialCentroids(
       dataset.points.begin(), dataset.points.begin() + numClusters * numDimensions);
@@ -121,12 +119,6 @@ int main(int argc, char **argv) {
   std::vector<IterationStats> referenceStats(iterations);
   run_kmeans(dataset.points, referenceCentroids, referenceLabels, numPoints, numDimensions,
              numClusters, referenceStats);
-
-  long long referenceLabelSum = 0;
-  for (const int label : referenceLabels) {
-    referenceLabelSum += label;
-  }
-  std::cout << "reference_label_checksum=" << referenceLabelSum << '\n';
 
   if (centroidBytes > deviceProperties.sharedMemPerBlock) {
     std::cerr << "centroids do not fit in shared memory\n";
@@ -162,7 +154,6 @@ int main(int argc, char **argv) {
   checkCuda(cudaMemcpy(devicePoints, dataset.points.data(), pointBytes, cudaMemcpyHostToDevice));
   checkCuda(cudaMemcpy(deviceCentroids, initialCentroids.data(), centroidBytes, cudaMemcpyHostToDevice));
   checkCuda(cudaEventRecord(dataOnGpuEvent));
-  std::cout << "gpu_bytes_allocated=" << pointBytes + centroidBytes + labelBytes + sumBytes + countBytes << '\n';
   const int pointBlocks = (static_cast<int>(numPoints) + threadsPerBlock - 1) / threadsPerBlock;
   const int centroidBlocks =
       (numClusters * numDimensions + threadsPerBlock - 1) / threadsPerBlock;
@@ -217,6 +208,16 @@ int main(int argc, char **argv) {
   std::cout << "Label mismatches: " << labelMismatches << '\n'
             << "Centroid mismatches: " << centroidMismatches << '\n'
             << (labelMismatches == 0 && centroidMismatches == 0 ? "PASS" : "FAIL") << '\n';
+
+  cudaEventDestroy(startEvent);
+  cudaEventDestroy(dataOnGpuEvent);
+  cudaEventDestroy(computeDoneEvent);
+  cudaEventDestroy(resultsOnCpuEvent);
+  cudaFree(devicePoints);
+  cudaFree(deviceCentroids);
+  cudaFree(deviceLabels);
+  cudaFree(deviceClusterSums);
+  cudaFree(deviceClusterCounts);
 
   return 0;
 }
