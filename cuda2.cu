@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <cfloat>
+#include <cmath>
 
 void checkCuda(cudaError_t status) {
   if (status != cudaSuccess) {
@@ -153,6 +154,47 @@ int main(int argc, char **argv) {
                        cudaMemcpyHostToDevice));
   std::cout << "gpu_bytes_allocated="
             << pointBytes + centroidBytes + labelBytes + sumBytes + countBytes << '\n';
+  const int pointBlocks = (static_cast<int>(numPoints) + threadsPerBlock - 1) / threadsPerBlock;
+  const int centroidBlocks =
+      (numClusters * numDimensions + threadsPerBlock - 1) / threadsPerBlock;
+  for (int iteration = 0; iteration < iterations; ++iteration) {
+    assignPointsToNearestCentroid<<<pointBlocks, threadsPerBlock, centroidBytes>>>(
+        devicePoints, deviceCentroids, deviceLabels, static_cast<int>(numPoints), numDimensions,
+        numClusters);
+    checkCuda(cudaMemset(deviceClusterSums, 0, sumBytes));
+    checkCuda(cudaMemset(deviceClusterCounts, 0, countBytes));
+    addPointsToClusterSums<<<pointBlocks, threadsPerBlock>>>(
+        devicePoints, deviceLabels, deviceClusterSums, deviceClusterCounts,
+        static_cast<int>(numPoints), numDimensions);
+    divideSumsByCounts<<<centroidBlocks, threadsPerBlock>>>(
+        deviceCentroids, deviceClusterSums, deviceClusterCounts, numClusters, numDimensions);
+  }
+  checkCuda(cudaGetLastError());
+  checkCuda(cudaDeviceSynchronize());
+
+  std::vector<int> gpuLabels(numPoints);
+  std::vector<float> gpuCentroids(numClusters * numDimensions);
+  checkCuda(cudaMemcpy(gpuLabels.data(), deviceLabels, labelBytes, cudaMemcpyDeviceToHost));
+  checkCuda(cudaMemcpy(gpuCentroids.data(), deviceCentroids, centroidBytes,
+                       cudaMemcpyDeviceToHost));
+
+  std::size_t labelMismatches = 0;
+  for (std::size_t pointIndex = 0; pointIndex < numPoints; ++pointIndex) {
+    if (gpuLabels[pointIndex] != referenceLabels[pointIndex]) {
+      ++labelMismatches;
+    }
+  }
+  std::size_t centroidMismatches = 0;
+  for (std::size_t valueIndex = 0; valueIndex < gpuCentroids.size(); ++valueIndex) {
+    const float allowedError = 1e-5f + 1e-5f * std::fabs(referenceCentroids[valueIndex]);
+    const float actualError = std::fabs(gpuCentroids[valueIndex] - referenceCentroids[valueIndex]);
+    if (!(actualError < allowedError)) {
+      ++centroidMismatches;
+    }
+  }
+  std::cout << "Label mismatches: " << labelMismatches << '\n'
+            << "Centroid mismatches: " << centroidMismatches << '\n'
+            << (labelMismatches == 0 && centroidMismatches == 0 ? "PASS" : "FAIL") << '\n';
 
   return 0;
 }
